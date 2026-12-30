@@ -132,7 +132,7 @@ public sealed class MainViewModelTests
         // The shell only composes these tabs. This test exercises the production selection and Containers path.
         return new MainViewModel(new FakeWslService(), options, context,
             new ContainersViewModel(context, client, options, new Confirmation(true), new FakeExecService()),
-            null!, null!, null!, null!);
+            null!, null!, null!, null!, null!);
     }
 
     private sealed class FakeWslService : IWslService

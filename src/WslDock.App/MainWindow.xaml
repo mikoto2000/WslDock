@@ -3,12 +3,22 @@
   <Grid Margin="18"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
     <Border Background="White" Padding="14" CornerRadius="6"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="280"/><ColumnDefinition Width="24"/><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions><TextBlock Text="WSL Distribution" VerticalAlignment="Center" FontWeight="SemiBold" Margin="0,0,12,0"/><ComboBox Grid.Column="1" ItemsSource="{Binding Distributions}" SelectedItem="{Binding SelectedDistribution}" DisplayMemberPath="Name" Padding="7"/><TextBlock Grid.Column="3" Text="Docker Engine" VerticalAlignment="Center" FontWeight="SemiBold" Margin="0,0,12,0"/><TextBlock Grid.Column="4" Text="{Binding ContainersViewModel.EngineStatus}" VerticalAlignment="Center" FontSize="15"/></Grid></Border>
     <TextBlock Grid.Row="1" Text="{Binding ErrorMessage}" Foreground="Firebrick" TextWrapping="Wrap" Margin="0,8"/>
-    <TabControl Grid.Row="2">
-      <TabItem Header="Containers"><views:ContainersView DataContext="{Binding ContainersViewModel}"/></TabItem>
-      <TabItem Header="Images"><views:ImagesView DataContext="{Binding ImagesViewModel}"/></TabItem>
-      <TabItem Header="Volumes"><views:VolumesView DataContext="{Binding VolumesViewModel}"/></TabItem>
+    <TabControl x:Name="ResourceTabs" Grid.Row="2">
+      <TabItem x:Name="ContainersTab" Header="Containers"><views:ContainersView DataContext="{Binding ContainersViewModel}"/></TabItem>
+      <TabItem x:Name="ImagesTab" Header="Images"><views:ImagesView DataContext="{Binding ImagesViewModel}"/></TabItem>
+      <TabItem x:Name="VolumesTab" Header="Volumes"><views:VolumesView DataContext="{Binding VolumesViewModel}"/></TabItem>
       <TabItem Header="Networks"><views:NetworksView DataContext="{Binding NetworksViewModel}"/></TabItem>
       <TabItem Header="Compose"><views:ComposeProjectsView DataContext="{Binding ComposeViewModel}"/></TabItem>
+      <TabItem x:Name="DiskUsageTab" Header="Disk Usage">
+        <DockPanel Margin="12">
+          <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,8,0,0">
+            <Button Content="Open Containers" Tag="{Binding ElementName=ContainersTab}" Click="OpenResourceTab"/>
+            <Button Content="Open Images" Tag="{Binding ElementName=ImagesTab}" Click="OpenResourceTab"/>
+            <Button Content="Open Volumes" Tag="{Binding ElementName=VolumesTab}" Click="OpenResourceTab"/>
+          </StackPanel>
+          <views:DiskUsageView DataContext="{Binding DiskUsageViewModel}"/>
+        </DockPanel>
+      </TabItem>
     </TabControl>
   </Grid>
 </Window>

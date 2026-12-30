@@ -21,6 +21,14 @@ public partial class App : System.Windows.Application
         var configuration = new ConfigurationBuilder().SetBasePath(AppContext.BaseDirectory).AddJsonFile("appsettings.json", true).Build();
         var options = new WslDockOptions { DefaultDistribution = configuration["WslDock:DefaultDistribution"] };
         if (int.TryParse(configuration["WslDock:LogTailLines"], out var tailLines)) options.LogTailLines = tailLines;
+
+        services = CreateServices(options).BuildServiceProvider();
+        MainWindow = services.GetRequiredService<MainWindow>();
+        MainWindow.Show();
+    }
+
+    internal static IServiceCollection CreateServices(WslDockOptions options)
+    {
         var collection = new ServiceCollection();
         collection.AddLogging(builder => builder.AddDebug());
         collection.AddSingleton(options);
@@ -33,6 +41,7 @@ public partial class App : System.Windows.Application
         collection.AddSingleton<IDockerVolumeClient, WslDockerVolumeClient>();
         collection.AddSingleton<IDockerNetworkClient, WslDockerNetworkClient>();
         collection.AddSingleton<IDockerComposeClient, WslDockerComposeClient>();
+        collection.AddSingleton<IDockerDiskUsageClient, WslDockerDiskUsageClient>();
         collection.AddSingleton<IConfirmationService, MessageBoxConfirmationService>();
         collection.AddSingleton<DistributionContext>();
         collection.AddSingleton<ContainersViewModel>();
@@ -40,11 +49,10 @@ public partial class App : System.Windows.Application
         collection.AddSingleton<VolumesViewModel>();
         collection.AddSingleton<NetworksViewModel>();
         collection.AddSingleton<ComposeProjectsViewModel>();
+        collection.AddSingleton<DiskUsageViewModel>();
         collection.AddSingleton<MainViewModel>();
         collection.AddSingleton<MainWindow>();
-        services = collection.BuildServiceProvider();
-        MainWindow = services.GetRequiredService<MainWindow>();
-        MainWindow.Show();
+        return collection;
     }
 
     protected override void OnExit(ExitEventArgs e)

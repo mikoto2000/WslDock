@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Controls;
 using WslDock.App.ViewModels;
 
 namespace WslDock.App;
@@ -17,5 +18,10 @@ public partial class MainWindow : Window
     {
         Loaded -= OnLoaded;
         await viewModel.InitializeAsync();
+    }
+
+    private void OpenResourceTab(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: TabItem tab }) ResourceTabs.SelectedItem = tab;
     }
 }
