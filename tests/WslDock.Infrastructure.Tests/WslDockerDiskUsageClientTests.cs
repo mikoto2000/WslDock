@@ -193,6 +193,7 @@ public sealed class WslDockerDiskUsageClientTests
 
     [Theory]
     [InlineData("unverified", "locality is unverified")]
+    [InlineData("stopped", "Engine is stopped or stopping")]
     [InlineData("permission_denied", "Permission denied")]
     [InlineData("unavailable", "Cannot connect")]
     public async Task Refuses_unverified_or_inaccessible_socket_without_publishing_data(string status, string message)

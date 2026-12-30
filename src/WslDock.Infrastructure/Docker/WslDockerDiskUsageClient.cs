@@ -8,7 +8,7 @@ namespace WslDock.Infrastructure.Docker;
 public sealed class WslDockerDiskUsageClient(IProcessRunner runner) : IDockerDiskUsageClient
 {
     private const string VerificationFailure =
-        "Docker Engine locality is unverified. Disk usage requires a direct dockerd listener in the selected WSL distribution.";
+        "Docker Engine locality is unverified. Disk usage requires a verified dockerd listener in the selected WSL distribution.";
     private const string ProbeLauncher = "import base64,sys;exec(base64.b64decode(sys.argv.pop(1)))";
     private static readonly Lazy<string> ProbeScript = new(LoadProbe);
 
@@ -82,6 +82,8 @@ public sealed class WslDockerDiskUsageClient(IProcessRunner runner) : IDockerDis
             { Status: "verified", Info: not null } => response,
             { Status: "permission_denied" } => throw new DockerCommandException(
                 "Permission denied while checking the Docker socket. Check access to the Docker Engine in this distribution."),
+            { Status: "stopped" } => throw new DockerCommandException(
+                "The Docker Engine is stopped or stopping in this distribution."),
             { Status: "unavailable" } => throw new DockerCommandException(
                 "Cannot connect to the Docker Engine. Check whether it is running in this distribution."),
             _ => throw new DockerCommandException(VerificationFailure)
