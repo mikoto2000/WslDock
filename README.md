@@ -65,7 +65,9 @@ Docker Compose management requires the Docker Compose v2 plugin (`docker compose
 
 Compose service operations act on the container selected in the service list. For a scaled service, only that selected replica is affected; project-level operations continue to act on the whole Compose project.
 
-The **Disk Usage** tab uses Python 3.7 or later in the selected WSL2 distribution. It verifies a direct local `dockerd` listener through procfs or the standard systemd `docker.socket` and `docker.service` pair through `systemctl show`. A stopped or stopping systemd service is reported without connecting to its Docker socket. Custom or forwarded sockets and direct listeners whose process descriptors are inaccessible can appear as unverified. On systemd, the service can stop between a state check and a Docker connection because those operations are separate.
+The **Disk Usage** tab measures direct local `dockerd` listeners only after verifying their ownership and bound socket inode before connecting. Verification uses Python 3.7 or later, Linux Unix socket diagnostics, and `pidfd_open` and `pidfd_getfd` provided by glibc 2.36 or later. The WSL user needs existing permission to inspect the daemon's listening descriptor. Docker socket access by itself does not grant that permission.
+
+For standard systemd socket activation, Disk Usage reads the local unit state with `systemctl show`. It reports a stopped or stopping Engine and marks an active socket-activated endpoint as unverified because a connection could start the Engine. Forwarded and otherwise unverified sockets are skipped.
 
 ## Non-goals
 

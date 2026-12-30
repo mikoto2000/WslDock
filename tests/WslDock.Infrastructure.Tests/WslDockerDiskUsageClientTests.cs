@@ -192,16 +192,20 @@ public sealed class WslDockerDiskUsageClientTests
     }
 
     [Theory]
-    [InlineData("unverified", "locality is unverified")]
-    [InlineData("stopped", "Engine is stopped or stopping")]
-    [InlineData("permission_denied", "Permission denied")]
-    [InlineData("unavailable", "Cannot connect")]
-    public async Task Refuses_unverified_or_inaccessible_socket_without_publishing_data(string status, string message)
+    [InlineData("unverified", null, "locality is unverified")]
+    [InlineData("unverified", "socket_activation", "Connecting could start the Engine")]
+    [InlineData("unverified", "inspection_denied", "permissions do not allow listener inspection")]
+    [InlineData("unverified", "inspection_unsupported", "Linux listener inspection is unavailable")]
+    [InlineData("stopped", null, "Engine is stopped or stopping")]
+    [InlineData("permission_denied", null, "Permission denied")]
+    [InlineData("unavailable", null, "Cannot connect")]
+    public async Task Refuses_unverified_or_inaccessible_socket_without_publishing_data(string status, string? reason, string message)
     {
         // Even a response carrying measurements cannot publish them without a successful probe.
         var probe = Success(JsonSerializer.Serialize(new
         {
             Status = status,
+            Reason = reason,
             Info = Engine,
             Summary = Success(EmptySummary),
             Details = Success(EmptyDetails)

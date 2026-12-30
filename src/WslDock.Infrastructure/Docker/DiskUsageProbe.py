@@ -1,10 +1,13 @@
 """Verify a WSL Unix listener before running the read-only Docker measurements."""
 
 import base64
+import ctypes
+import errno
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import socket
 import stat
 import struct
@@ -15,18 +18,34 @@ from typing import NamedTuple
 
 class Listener(NamedTuple):
     status: str
-    peer_pid: int = 0
-    uid: int = 0
+    reason: str = ""
     instance: tuple = ()
 
 
 UNVERIFIED = Listener("unverified")
 STOPPED = Listener("stopped")
 UNAVAILABLE = Listener("unavailable")
+ACTIVATION = Listener("unverified", "socket_activation")
+INSPECTION_DENIED = Listener("unverified", "inspection_denied")
+INSPECTION_UNSUPPORTED = Listener("unverified", "inspection_unsupported")
 SYSTEMD_PROPERTIES = (
-    "Id,LoadState,ActiveState,SubState,Job,Listen,Accept,Triggers,TriggeredBy,"
-    "MainPID,ControlPID,InvocationID"
+    "Id,LoadState,ActiveState,Listen,Triggers,TriggeredBy"
 )
+
+# Linux Unix socket diagnostic protocol. The diagnostic request goes to the
+# kernel over netlink and never opens a connection to the Engine listener.
+NETLINK_SOCK_DIAG = 4
+SOCK_DIAG_BY_FAMILY = 20
+NLM_F_REQUEST = 1
+TCP_LISTEN = 10
+UDIAG_SHOW_VFS = 2
+UNIX_DIAG_VFS = 1
+NO_COOKIE = 0xFFFFFFFF
+NETLINK_HEADER = struct.Struct("=IHHII")
+DIAG_REQUEST = struct.Struct("=BBHIIIII")
+DIAG_MESSAGE = struct.Struct("=BBBBIII")
+NETLINK_ATTRIBUTE = struct.Struct("=HH")
+CREDENTIALS = struct.Struct("iII")
 
 
 def same_socket(path, socket_stat):
@@ -61,12 +80,6 @@ def systemd_units():
     return units
 
 
-def uses_activation(process):
-    arguments = (process / "cmdline").read_bytes().split(b"\0")
-    return any(argument.startswith((b"fd://", b"-Hfd://", b"--host=fd://"))
-               for argument in arguments)
-
-
 def systemd_listener(socket_stat):
     if Path("/proc/1/comm").read_text().strip() != "systemd":
         return None
@@ -80,31 +93,96 @@ def systemd_listener(socket_stat):
     path = address.split(" ", 1)[0]
     if not same_socket(path, socket_stat):
         return None
-    if (os.path.realpath(path) not in ("/run/docker.sock", "/var/run/docker.sock")
-            or unit.get("LoadState") != "loaded" or unit.get("Accept") != "no"
-            or unit.get("Triggers") != "docker.service" or service.get("LoadState") != "loaded"
-            or service.get("TriggeredBy") != "docker.socket"):
-        return UNVERIFIED
-
-    state = service.get("ActiveState")
-    if state in ("inactive", "failed", "deactivating"):
+    if (unit.get("LoadState") == "loaded" and unit.get("Triggers") == "docker.service"
+            and service.get("LoadState") == "loaded" and service.get("TriggeredBy") == "docker.socket"
+            and service.get("ActiveState") in ("inactive", "failed", "deactivating")):
         return STOPPED
-    if state == "activating" or unit.get("Job") or service.get("Job"):
-        return UNAVAILABLE
-    if (unit.get("ActiveState") != "active" or unit.get("SubState") != "running"
-            or state != "active" or service.get("SubState") != "running"
-            or service.get("ControlPID") != "0"):
-        return UNVERIFIED
+    return ACTIVATION
 
-    pid_value = service.get("MainPID", "")
-    ids = (unit.get("InvocationID", ""), service.get("InvocationID", ""))
-    if (not pid_value.isdecimal()
-            or any(not re.fullmatch(r"[0-9a-f]{32}", identity) or int(identity, 16) == 0 for identity in ids)):
-        return UNVERIFIED
-    pid = int(pid_value)
-    if not is_dockerd(pid, 0) or not uses_activation(Path("/proc") / str(pid)):
-        return UNVERIFIED
-    return Listener("running", 1, 0, (pid, *ids))
+
+def uses_activation(process):
+    arguments = (process / "cmdline").read_bytes().split(b"\0")
+    return any(argument.startswith((b"fd://", b"-Hfd://", b"--host=fd://"))
+               for argument in arguments)
+
+
+def socket_vfs_identity(reply, inode):
+    if len(reply) < NETLINK_HEADER.size + DIAG_MESSAGE.size:
+        return None
+    length, kind, _, sequence, _ = NETLINK_HEADER.unpack_from(reply)
+    if (kind != SOCK_DIAG_BY_FAMILY or sequence != 1
+            or not NETLINK_HEADER.size + DIAG_MESSAGE.size <= length <= len(reply)):
+        return None
+    family, socket_type, state, _, observed_inode, _, _ = DIAG_MESSAGE.unpack_from(reply, NETLINK_HEADER.size)
+    if (family, socket_type, state, observed_inode) != (socket.AF_UNIX, socket.SOCK_STREAM, TCP_LISTEN, inode):
+        return None
+    offset = NETLINK_HEADER.size + DIAG_MESSAGE.size
+    while offset + NETLINK_ATTRIBUTE.size <= length:
+        attr_length, attr_type = NETLINK_ATTRIBUTE.unpack_from(reply, offset)
+        if attr_length < NETLINK_ATTRIBUTE.size or offset + attr_length > length:
+            return None
+        if attr_type == UNIX_DIAG_VFS and attr_length == NETLINK_ATTRIBUTE.size + 8:
+            return struct.unpack_from("=II", reply, offset + NETLINK_ATTRIBUTE.size)
+        offset += (attr_length + 3) & ~3
+    return None
+
+
+def listener_matches_path(inode, socket_stat):
+    if not (0 < inode <= NO_COOKIE and 0 < socket_stat.st_ino <= NO_COOKIE):
+        return False
+    request = DIAG_REQUEST.pack(socket.AF_UNIX, 0, 0, 1 << TCP_LISTEN, inode, UDIAG_SHOW_VFS, NO_COOKIE, NO_COOKIE)
+    header = NETLINK_HEADER.pack(NETLINK_HEADER.size + len(request), SOCK_DIAG_BY_FAMILY, NLM_F_REQUEST, 1, 0)
+    with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, NETLINK_SOCK_DIAG) as diagnostic:
+        diagnostic.settimeout(2)
+        diagnostic.sendto(header + request, (0, 0))
+        reply, sender = diagnostic.recvfrom(4096)
+    if sender != (0, 0):
+        return False
+    device = (os.major(socket_stat.st_dev) << 20) | os.minor(socket_stat.st_dev)
+    return socket_vfs_identity(reply, inode) == (socket_stat.st_ino, device)
+
+
+def pidfd_call(function, *arguments):
+    fd = function(*arguments)
+    if fd < 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
+    return fd
+
+
+def verify_direct_listener(pid, descriptor, inode, socket_stat):
+    # Only inspect the descriptor of the local candidate. Never accept or
+    # connect on this descriptor, or change its state or the daemon's access.
+    libc = ctypes.CDLL(None, use_errno=True)
+    try:
+        open_pid = libc.pidfd_open
+        copy_fd = libc.pidfd_getfd
+    except AttributeError:
+        return INSPECTION_UNSUPPORTED
+
+    process_fd = pidfd_call(open_pid, pid, 0)
+    try:
+        fd = pidfd_call(copy_fd, process_fd, descriptor, 0)
+        try:
+            listener = socket.socket(fileno=fd)
+        except OSError:
+            os.close(fd)
+            raise
+        with listener:
+            if (listener.family != socket.AF_UNIX or listener.type != socket.SOCK_STREAM
+                    or os.fstat(fd).st_ino != inode
+                    or not listener.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN)):
+                return UNVERIFIED
+            listener_pid, uid, _ = CREDENTIALS.unpack(
+                listener.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, CREDENTIALS.size)
+            )
+            # Linux records the credentials of the process calling listen().
+            # An inherited systemd listener still carries systemd's credentials.
+            if listener_pid != pid or not listener_matches_path(inode, socket_stat):
+                return UNVERIFIED
+            return Listener("running", instance=(pid, uid, inode))
+    finally:
+        os.close(process_fd)
 
 
 def direct_listener(socket_stat):
@@ -113,27 +191,44 @@ def direct_listener(socket_stat):
         fields = line.split(maxsplit=7)
         if (len(fields) == 8 and fields[3:6] == ["00010000", "0001", "01"]
                 and fields[7].startswith("/") and same_socket(fields[7], socket_stat)):
-            inodes.add(fields[6])
+            if fields[6].isdecimal():
+                inodes.add(int(fields[6]))
     if len(inodes) != 1:
         return UNVERIFIED
-    target = f"socket:[{next(iter(inodes))}]"
+    inode = next(iter(inodes))
+    target = f"socket:[{inode}]"
+    executable = shutil.which("dockerd")
+    if executable is None:
+        return UNVERIFIED
+    executable_stat = os.stat(executable)
+    denied = False
 
     for process in Path("/proc").iterdir():
         if not process.name.isdecimal():
             continue
         try:
-            if (process / "comm").read_text().strip() != "dockerd" or uses_activation(process):
-                continue
-            uid = process.stat().st_uid
-            for descriptor in (process / "fd").iterdir():
-                try:
-                    if os.readlink(descriptor) == target and is_dockerd(int(process.name), uid):
-                        return Listener("running", int(process.name), uid, (target,))
-                except FileNotFoundError:
-                    continue
+            name = (process / "comm").read_text().strip()
         except OSError:
             continue
-    return UNVERIFIED
+        if name != "dockerd":
+            continue
+        try:
+            if not os.path.samestat((process / "exe").stat(), executable_stat):
+                continue
+            if uses_activation(process):
+                continue
+            for descriptor in (process / "fd").iterdir():
+                try:
+                    if os.readlink(descriptor) == target:
+                        return verify_direct_listener(int(process.name), int(descriptor.name), inode, socket_stat)
+                except FileNotFoundError:
+                    continue
+        except PermissionError:
+            denied = True
+        except OSError as error:
+            if error.errno in (errno.ENOSYS, errno.EOPNOTSUPP, errno.EPROTONOSUPPORT, errno.EAFNOSUPPORT):
+                return INSPECTION_UNSUPPORTED
+    return INSPECTION_DENIED if denied else UNVERIFIED
 
 
 def identify_listener(socket_stat):
@@ -144,38 +239,16 @@ def identify_listener(socket_stat):
 
 
 class ListenerChanged(Exception):
-    pass
+    def __init__(self, listener):
+        super().__init__(listener.status)
+        self.listener = listener
 
 
-def is_dockerd(pid, uid):
-    if pid <= 0:
-        return False
-
-    # The kernel returns the peer PID as seen in our PID namespace. Ensure
-    # /proc also uses that namespace before looking up the PID.
-    try:
-        if os.readlink("/proc/self") != str(os.getpid()):
-            return False
-        process = Path("/proc") / str(pid)
-        try:
-            return Path(os.readlink(process / "exe")).name == "dockerd"
-        except PermissionError:
-            # A regular Docker group member may have no access to the root
-            # daemon's executable link. Only trust process names from root.
-            if uid != 0:
-                return False
-            credentials = next(
-                (line.split()[1:3] for line in (process / "status").read_text().splitlines()
-                 if line.startswith("Uid:")), []
-            )
-            command = (process / "cmdline").read_bytes().partition(b"\0")[0]
-            return (
-                credentials == ["0", "0"]
-                and (process / "comm").read_text().strip() == "dockerd"
-                and Path(os.fsdecode(command)).name == "dockerd"
-            )
-    except OSError:
-        return False
+def rejected(listener):
+    response = {"Status": listener.status}
+    if listener.reason:
+        response["Reason"] = listener.reason
+    return response
 
 
 def run_docker(socket_fd, host, *arguments):
@@ -197,27 +270,16 @@ def measure(socket_fd, detail_format):
 
     listener = identify_listener(socket_stat)
     if listener.status != "running":
-        return {"Status": listener.status}
+        return rejected(listener)
 
-    # An O_PATH descriptor follows the original path exactly once. Both the
-    # probe and its children resolve this procfs link to the same socket inode.
-    socket_path = f"/proc/self/fd/{socket_fd}"
-    credentials = struct.Struct("iII")
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
-        peer.settimeout(5)
-        peer.connect(socket_path)
-        pid, uid, _ = credentials.unpack(
-            peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, credentials.size)
-        )
-        if (pid, uid) != (listener.peer_pid, listener.uid):
-            return {"Status": "unverified"}
-
-    host = f"unix://{socket_path}"
+    # The first Engine connection is made by Docker only after the proof.
+    # Rebinding the original path cannot redirect these CLI requests.
+    host = f"unix:///proc/self/fd/{socket_fd}"
 
     def require_same_listener():
         observed = identify_listener(socket_stat)
         if observed != listener:
-            raise ListenerChanged(observed.status if observed.status != "running" else "unverified")
+            raise ListenerChanged(UNVERIFIED if observed.status == "running" else observed)
 
     def query(*arguments):
         require_same_listener()
@@ -251,7 +313,7 @@ def probe(socket_path, detail_format):
     except PermissionError:
         return {"Status": "permission_denied"}
     except ListenerChanged as error:
-        return {"Status": str(error)}
+        return rejected(error.listener)
     except (ConnectionRefusedError, TimeoutError):
         return {"Status": "unavailable"}
     except FileNotFoundError as error:

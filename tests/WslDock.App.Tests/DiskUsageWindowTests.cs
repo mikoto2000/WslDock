@@ -106,6 +106,7 @@ public sealed class DiskUsageWindowTests
             Assert.Empty(grids[0].Items);
             Assert.Empty(grids[1].Items);
             Assert.Contains(Descendants<TextBlock>(diskView), text => text.Text.Contains("locality is unverified"));
+            Assert.Contains(Descendants<TextBlock>(diskView), text => text.Text.Contains("Connecting could start the Engine"));
         }
         finally
         {
@@ -147,7 +148,7 @@ public sealed class DiskUsageWindowTests
                 3 => Success("""{"ID":"ctr","Names":"web","State":"running"}"""),
                 4 or 6 => Success("\"unix:///var/run/docker.sock\""),
                 5 => Probe.Task,
-                7 => Success("""{"Status":"unverified"}"""),
+                7 => Success("""{"Status":"unverified","Reason":"socket_activation"}"""),
                 _ => throw new InvalidOperationException("Unexpected process request.")
             };
         }

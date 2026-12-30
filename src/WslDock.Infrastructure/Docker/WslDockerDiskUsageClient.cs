@@ -8,7 +8,7 @@ namespace WslDock.Infrastructure.Docker;
 public sealed class WslDockerDiskUsageClient(IProcessRunner runner) : IDockerDiskUsageClient
 {
     private const string VerificationFailure =
-        "Docker Engine locality is unverified. Disk usage requires a verified dockerd listener in the selected WSL distribution.";
+        "Docker Engine locality is unverified. Disk usage requires a verified direct dockerd listener in the selected WSL distribution.";
     private const string ProbeLauncher = "import base64,sys;exec(base64.b64decode(sys.argv.pop(1)))";
     private static readonly Lazy<string> ProbeScript = new(LoadProbe);
 
@@ -86,11 +86,17 @@ public sealed class WslDockerDiskUsageClient(IProcessRunner runner) : IDockerDis
                 "The Docker Engine is stopped or stopping in this distribution."),
             { Status: "unavailable" } => throw new DockerCommandException(
                 "Cannot connect to the Docker Engine. Check whether it is running in this distribution."),
+            { Status: "unverified", Reason: "socket_activation" } => throw new DockerCommandException(
+                "Docker Engine locality is unverified for a socket-activated endpoint. Connecting could start the Engine."),
+            { Status: "unverified", Reason: "inspection_denied" } => throw new DockerCommandException(
+                $"{VerificationFailure} Current process permissions do not allow listener inspection."),
+            { Status: "unverified", Reason: "inspection_unsupported" } => throw new DockerCommandException(
+                $"{VerificationFailure} Linux listener inspection is unavailable on this distribution."),
             _ => throw new DockerCommandException(VerificationFailure)
         };
     }
 
-    private sealed record ProbeResponse(string? Status, ProcessResult Info, ProcessResult? Summary, ProcessResult? Details);
+    private sealed record ProbeResponse(string? Status, ProcessResult Info, ProcessResult? Summary, ProcessResult? Details, string? Reason);
 
     private static string ReadIdentity(ProcessResult result, string operation)
     {
