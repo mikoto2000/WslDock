@@ -23,9 +23,9 @@ class Listener(NamedTuple):
 
 
 UNVERIFIED = Listener("unverified")
-STOPPED = Listener("stopped")
 UNAVAILABLE = Listener("unavailable")
 ACTIVATION = Listener("unverified", "socket_activation")
+SYSTEMD_SERVICE_STOPPED = Listener("unverified", "systemd_service_stopped")
 INSPECTION_DENIED = Listener("unverified", "inspection_denied")
 INSPECTION_UNSUPPORTED = Listener("unverified", "inspection_unsupported")
 SYSTEMD_PROPERTIES = (
@@ -87,6 +87,10 @@ def systemd_listener(socket_stat):
     units = systemd_units()
     unit = units.get("docker.socket", {})
     service = units.get("docker.service", {})
+    # Listen is configuration, which can still name a path now used by a
+    # direct listener while the socket unit is inactive.
+    if unit.get("ActiveState") != "active":
+        return None
     address = unit.get("Listen", "")
     if address not in ("/run/docker.sock (Stream)", "/var/run/docker.sock (Stream)"):
         return None
@@ -96,7 +100,7 @@ def systemd_listener(socket_stat):
     if (unit.get("LoadState") == "loaded" and unit.get("Triggers") == "docker.service"
             and service.get("LoadState") == "loaded" and service.get("TriggeredBy") == "docker.socket"
             and service.get("ActiveState") in ("inactive", "failed", "deactivating")):
-        return STOPPED
+        return SYSTEMD_SERVICE_STOPPED
     return ACTIVATION
 
 

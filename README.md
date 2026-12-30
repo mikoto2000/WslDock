@@ -67,7 +67,7 @@ Compose service operations act on the container selected in the service list. Fo
 
 The **Disk Usage** tab measures direct local `dockerd` listeners only after verifying their ownership and bound socket inode before connecting. Verification uses Python 3.7 or later, Linux Unix socket diagnostics, and `pidfd_open` and `pidfd_getfd` provided by glibc 2.36 or later. The WSL user needs existing permission to inspect the daemon's listening descriptor. Docker socket access by itself does not grant that permission.
 
-For standard systemd socket activation, Disk Usage reads the local unit state with `systemctl show`. It reports a stopped or stopping Engine and marks an active socket-activated endpoint as unverified because a connection could start the Engine. Forwarded and otherwise unverified sockets are skipped.
+Disk Usage reads local systemd unit state with `systemctl show`. A path matching an active `docker.socket` configuration is marked unverified because a connection could start the Engine. The diagnostic can show that systemd reports `docker.service` as stopped or stopping. An inactive socket unit leaves the usual direct-listener verification in place. Forwarded and otherwise unverified sockets are skipped.
 
 ## Non-goals
 

@@ -82,12 +82,12 @@ public sealed class WslDockerDiskUsageClient(IProcessRunner runner) : IDockerDis
             { Status: "verified", Info: not null } => response,
             { Status: "permission_denied" } => throw new DockerCommandException(
                 "Permission denied while checking the Docker socket. Check access to the Docker Engine in this distribution."),
-            { Status: "stopped" } => throw new DockerCommandException(
-                "The Docker Engine is stopped or stopping in this distribution."),
             { Status: "unavailable" } => throw new DockerCommandException(
                 "Cannot connect to the Docker Engine. Check whether it is running in this distribution."),
             { Status: "unverified", Reason: "socket_activation" } => throw new DockerCommandException(
-                "Docker Engine locality is unverified for a socket-activated endpoint. Connecting could start the Engine."),
+                "Docker Engine locality is unverified. The endpoint matches an active systemd socket configuration. Connecting could start the Engine."),
+            { Status: "unverified", Reason: "systemd_service_stopped" } => throw new DockerCommandException(
+                "Docker Engine locality is unverified. Systemd reports docker.service as stopped or stopping. Connecting could start the Engine."),
             { Status: "unverified", Reason: "inspection_denied" } => throw new DockerCommandException(
                 $"{VerificationFailure} Current process permissions do not allow listener inspection."),
             { Status: "unverified", Reason: "inspection_unsupported" } => throw new DockerCommandException(

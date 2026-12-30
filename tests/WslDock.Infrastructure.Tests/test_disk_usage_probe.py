@@ -27,14 +27,14 @@ class ProbeTests(unittest.TestCase):
         self.enterContext(patch.object(probe.os, "readlink", return_value=str(probe.os.getpid())))
         self.path = "/run/docker.sock"
 
-    def use_systemd(self, state, triggers="docker.service", listen="/run/docker.sock"):
+    def use_systemd(self, state, triggers="docker.service", socket_state="active"):
         self.enterContext(patch.object(Path, "read_text", return_value="systemd\n"))
         self.enterContext(patch.object(probe, "same_socket", return_value=True))
-        self.direct = self.enterContext(patch.object(probe, "direct_listener"))
+        self.direct = self.enterContext(patch.object(probe, "direct_listener", return_value=probe.UNVERIFIED))
         self.run.return_value = subprocess.CompletedProcess([], 0, f"""Id=docker.socket
 LoadState=loaded
-ActiveState=active
-Listen={listen} (Stream)
+ActiveState={socket_state}
+Listen=/run/docker.sock (Stream)
 Triggers={triggers}
 
 Id=docker.service
@@ -57,12 +57,40 @@ TriggeredBy=docker.socket
         self.assertEqual(result, {"Status": "unverified", "Reason": "socket_activation"})
         self.assert_unit_query_only()
 
-    def test_stopped_or_stopping_systemd_service_is_never_connected(self):
+    def test_stopped_systemd_service_is_reported_without_claiming_endpoint_is_stopped(self):
         for state in ("inactive", "failed", "deactivating"):
             with self.subTest(state=state):
                 self.use_systemd(state)
-                self.assertEqual(probe.probe(self.path, "template"), {"Status": "stopped"})
+                self.assertEqual(probe.probe(self.path, "template"),
+                                 {"Status": "unverified", "Reason": "systemd_service_stopped"})
                 self.assert_unit_query_only()
+                self.run.reset_mock()
+
+    def test_inactive_socket_unit_does_not_hide_a_verified_running_direct_listener(self):
+        self.use_systemd("inactive", socket_state="inactive")
+        self.direct.return_value = probe.Listener("running", instance=(1234, 1000, 991))
+        with patch.object(probe, "run_docker", side_effect=[
+            {"ExitCode": 0, "StandardOutput": '"Synthetic Linux"', "StandardError": ""},
+            {"ExitCode": 0, "StandardOutput": "summary", "StandardError": ""},
+            {"ExitCode": 0, "StandardOutput": "details", "StandardError": ""},
+        ]) as docker:
+            result = probe.probe(self.path, "template")
+        self.assertEqual(result["Status"], "verified")
+        self.assertEqual(result["Summary"]["StandardOutput"], "summary")
+        self.assertEqual(docker.call_count, 3)
+        for query in docker.call_args_list:
+            self.assertEqual(query.args[:2], (31, "unix:///proc/self/fd/31"))
+        self.socket.assert_not_called()
+
+    def test_inactive_or_unknown_socket_unit_and_unverified_direct_listener_remain_unverified(self):
+        for state in ("inactive", "failed", ""):
+            with self.subTest(state=state):
+                self.use_systemd("inactive", socket_state=state)
+                self.assertEqual(probe.probe(self.path, "template"), {"Status": "unverified"})
+                self.direct.assert_called_once_with(self.socket_stat)
+                self.socket.assert_not_called()
+                self.assertEqual(self.run.call_count, 1)
+                self.assertEqual(self.run.call_args.args[0][0], "systemctl")
                 self.run.reset_mock()
 
     def test_systemd_trigger_for_an_unrelated_service_is_unverified(self):
@@ -109,7 +137,7 @@ TriggeredBy=docker.socket
 
     def test_stop_or_listener_change_before_info_gates_first_cli_connection(self):
         proven = probe.Listener("running", instance=(1234, 1000, 991))
-        for replacement in (probe.STOPPED, probe.ACTIVATION, probe.UNVERIFIED):
+        for replacement in (probe.SYSTEMD_SERVICE_STOPPED, probe.ACTIVATION, probe.UNVERIFIED):
             with self.subTest(replacement=replacement):
                 with patch.object(probe, "identify_listener", side_effect=[proven, replacement]):
                     self.assertEqual(probe.probe(self.path, "template"), probe.rejected(replacement))

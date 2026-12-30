@@ -194,9 +194,9 @@ public sealed class WslDockerDiskUsageClientTests
     [Theory]
     [InlineData("unverified", null, "locality is unverified")]
     [InlineData("unverified", "socket_activation", "Connecting could start the Engine")]
+    [InlineData("unverified", "systemd_service_stopped", "Systemd reports docker.service as stopped or stopping")]
     [InlineData("unverified", "inspection_denied", "permissions do not allow listener inspection")]
     [InlineData("unverified", "inspection_unsupported", "Linux listener inspection is unavailable")]
-    [InlineData("stopped", null, "Engine is stopped or stopping")]
     [InlineData("permission_denied", null, "Permission denied")]
     [InlineData("unavailable", null, "Cannot connect")]
     public async Task Refuses_unverified_or_inaccessible_socket_without_publishing_data(string status, string? reason, string message)
