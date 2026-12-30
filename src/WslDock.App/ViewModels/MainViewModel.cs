@@ -13,7 +13,8 @@ public partial class MainViewModel(
     ImagesViewModel imagesViewModel,
     VolumesViewModel volumesViewModel,
     NetworksViewModel networksViewModel,
-    ComposeProjectsViewModel composeViewModel) : ObservableObject, IDisposable
+    ComposeProjectsViewModel composeViewModel,
+    DiskUsageViewModel diskUsageViewModel) : ObservableObject, IDisposable
 {
     private readonly CancellationTokenSource shutdown = new();
     private Task containerRefresh = Task.CompletedTask;
@@ -25,6 +26,7 @@ public partial class MainViewModel(
     public VolumesViewModel VolumesViewModel { get; } = volumesViewModel;
     public NetworksViewModel NetworksViewModel { get; } = networksViewModel;
     public ComposeProjectsViewModel ComposeViewModel { get; } = composeViewModel;
+    public DiskUsageViewModel DiskUsageViewModel { get; } = diskUsageViewModel;
 
     [ObservableProperty] private WslDistribution? selectedDistribution;
     [ObservableProperty] private string? errorMessage;

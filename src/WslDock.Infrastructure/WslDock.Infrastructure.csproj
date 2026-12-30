@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="Docker\DiskUsageProbe.py" LogicalName="WslDock.DiskUsageProbe.py" />
     <ProjectReference Include="..\WslDock.Application\WslDock.Application.csproj" />
   </ItemGroup>
   <ItemGroup>
