@@ -7,11 +7,14 @@ namespace WslDock.Infrastructure.Docker;
 
 public sealed class WslDockerDiskUsageClient(IProcessRunner runner) : IDockerDiskUsageClient
 {
-    private readonly WslDockerCommand command = new(runner, executeDirectly: true);
+    private const string VerificationFailure =
+        "Docker Engine locality is unverified. Disk usage requires a direct dockerd listener in the selected WSL distribution.";
+    private const string ProbeLauncher = "import base64,sys;exec(base64.b64decode(sys.argv.pop(1)))";
+    private static readonly Lazy<string> ProbeScript = new(LoadProbe);
 
     private static readonly string DetailFormat =
         """
-        {"Images":[{{range $i, $v := .Images}}{{if $i}},{{end}}{"Id":{{json $v.ID}},"Name":{{json $v.Repository}},"Tag":{{json $v.Tag}},"Size":{{json $v.Size}},"Usage":{{json $v.Containers}}}{{end}}],
+        {"Images":[{{range $i, $v := .Images}}{{if $i}},{{end}}{"Id":{{json $v.ID}},"Name":{{json $v.Repository}},"Tag":{{json $v.Tag}},"Size":{{json $v.Size}},"SharedSize":{{json $v.SharedSize}},"Usage":{{json $v.Containers}}}{{end}}],
         "Containers":[{{range $i, $v := .Containers}}{{if $i}},{{end}}{"Id":{{json $v.ID}},"Name":{{json $v.Names}},"Size":{{json $v.Size}},"Usage":{{json $v.State}}}{{end}}],
         "Local Volumes":[{{range $i, $v := .Volumes}}{{if $i}},{{end}}{"Id":{{json $v.Name}},"Size":{{json $v.Size}},"Usage":{{json $v.Links}}}{{end}}],
         "Build Cache":[{{range $i, $v := .BuildCache}}{{if $i}},{{end}}{"Id":{{json $v.ID}},"Name":{{json $v.CacheType}},"Size":{{json $v.Size}},"Usage":{{json $v.InUse}}}{{end}}]}
@@ -19,39 +22,80 @@ public sealed class WslDockerDiskUsageClient(IProcessRunner runner) : IDockerDis
 
     public async Task<DockerDiskUsageSnapshot> GetDiskUsageAsync(string distribution, CancellationToken cancellationToken = default)
     {
-        var endpointResult = await RunAsync(
-            ["context", "inspect", "--format", "{{json .Endpoints.docker.Host}}"]).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        var command = new WslDockerCommand(runner, executeDirectly: true);
+        var endpointResult = await command.RunAsync(distribution,
+            ["context", "inspect", "--format", "{{json .Endpoints.docker.Host}}"], cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
         var endpoint = ReadIdentity(endpointResult, "resolve the Docker context");
         if (!endpoint.StartsWith("unix:///", StringComparison.Ordinal) ||
             endpoint.Length == "unix:///".Length || endpoint.Any(char.IsControl))
         {
-            throw new DockerCommandException("Disk usage requires a local Docker Engine Unix socket in this distribution.");
+            throw new DockerCommandException(VerificationFailure);
         }
 
-        var info = await RunAsync(["--host", endpoint, "info", "--format", "{{json .OperatingSystem}}"]).ConfigureAwait(false);
-        if (ReadIdentity(info, "identify the Docker Engine").Contains("Docker Desktop", StringComparison.OrdinalIgnoreCase))
+        var input = Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(
+            new { SocketPath = endpoint["unix://".Length..], DetailFormat }));
+        var result = await runner.RunAsync(new ProcessRequest("wsl.exe",
+            "-d", distribution, "--exec", "python3", "-I", "-c", ProbeLauncher, ProbeScript.Value, input),
+            cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        var response = ReadProbeResponse(result);
+
+        if (ReadIdentity(response.Info, "identify the Docker Engine").Contains("Docker Desktop", StringComparison.OrdinalIgnoreCase))
             throw new DockerCommandException("Disk usage is unavailable for the shared Docker Desktop Engine.");
 
-        var summary = await RunAsync(["--host", endpoint, "system", "df", "--format", "json"]).ConfigureAwait(false);
-        var details = await RunAsync(["--host", endpoint, "system", "df", "--verbose", "--format", DetailFormat]).ConfigureAwait(false);
-        cancellationToken.ThrowIfCancellationRequested();
-        return DockerDiskUsageParser.Parse(summary, details);
+        if (response.Summary is null || response.Details is null)
+            throw new DockerCommandException("Docker returned an invalid disk usage measurement.");
 
-        async Task<ProcessResult> RunAsync(IReadOnlyList<string> arguments)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var result = await command.RunAsync(distribution, arguments, cancellationToken).ConfigureAwait(false);
-            cancellationToken.ThrowIfCancellationRequested();
-            return result;
-        }
+        return DockerDiskUsageParser.Parse(response.Summary, response.Details);
     }
+
+    private static string LoadProbe()
+    {
+        using var script = typeof(WslDockerDiskUsageClient).Assembly.GetManifestResourceStream("WslDock.DiskUsageProbe.py")
+            ?? throw new InvalidOperationException("The Docker locality probe is missing.");
+        using var buffer = new MemoryStream();
+        script.CopyTo(buffer);
+        return Convert.ToBase64String(buffer.ToArray());
+    }
+
+    private static ProbeResponse ReadProbeResponse(ProcessResult result)
+    {
+        if (!result.IsSuccess)
+        {
+            throw new DockerCommandException($"{VerificationFailure} The probe requires Python 3 in this distribution.");
+        }
+
+        ProbeResponse? response;
+        try
+        {
+            response = JsonSerializer.Deserialize<ProbeResponse>(result.StandardOutput);
+        }
+        catch (JsonException)
+        {
+            throw new DockerCommandException(VerificationFailure);
+        }
+
+        return response switch
+        {
+            { Status: "verified", Info: not null } => response,
+            { Status: "permission_denied" } => throw new DockerCommandException(
+                "Permission denied while checking the Docker socket. Check access to the Docker Engine in this distribution."),
+            { Status: "unavailable" } => throw new DockerCommandException(
+                "Cannot connect to the Docker Engine. Check whether it is running in this distribution."),
+            _ => throw new DockerCommandException(VerificationFailure)
+        };
+    }
+
+    private sealed record ProbeResponse(string? Status, ProcessResult Info, ProcessResult? Summary, ProcessResult? Details);
 
     private static string ReadIdentity(ProcessResult result, string operation)
     {
         if (!result.IsSuccess) throw new DockerCommandException(DescribeFailure(result, operation));
         try
         {
-            if (JsonSerializer.Deserialize<string>(result.StandardOutput) is { Length: > 0 } value)
+            if (JsonSerializer.Deserialize<string>(result.StandardOutput) is { } value && !string.IsNullOrWhiteSpace(value))
                 return value;
         }
         catch (JsonException)

@@ -65,6 +65,8 @@ Docker Compose management requires the Docker Compose v2 plugin (`docker compose
 
 Compose service operations act on the container selected in the service list. For a scaled service, only that selected replica is affected; project-level operations continue to act on the whole Compose project.
 
+The **Disk Usage** tab uses Python 3.7 or later in the selected WSL2 distribution to verify the Unix socket listener before measuring usage. It supports sockets opened directly by a verifiable local `dockerd`. Sockets owned by forwarding processes or socket activation services appear as unverified.
+
 ## Non-goals
 
 Version 1.1 does not provide builds, image push/tag, registry login, resource creation UI, Compose editing/new-project creation, exec sessions, streaming events/stats, Kubernetes, daemon installation, or daemon configuration.

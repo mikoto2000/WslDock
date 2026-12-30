@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
@@ -70,12 +71,7 @@ public sealed class DiskUsageWindowTests
             Assert.False(refresh.IsEnabled);
             vm.ContainersViewModel.SelectedContainer = Assert.Single(vm.ContainersViewModel.Containers);
             Assert.True(vm.ContainersViewModel.StopCommand.CanExecute(null));
-            runner.Summary.SetResult(new(0, """
-                {"Type":"Images","TotalCount":"1","Size":"1MB","Reclaimable":"0B"}
-                {"Type":"Containers","TotalCount":"0","Size":"0B","Reclaimable":"0B"}
-                {"Type":"Local Volumes","TotalCount":"0","Size":"0B","Reclaimable":"0B"}
-                {"Type":"Build Cache","TotalCount":"0","Size":"0B","Reclaimable":"0B"}
-                """, ""));
+            runner.Probe.SetResult(SyntheticRunner.VerifiedMeasurement());
             var measurement = vm.DiskUsageViewModel.RefreshCommand.ExecutionTask!;
             var frame = new DispatcherFrame();
             measurement.GetAwaiter().OnCompleted(() => frame.Continue = false);
@@ -83,7 +79,7 @@ public sealed class DiskUsageWindowTests
             measurement.GetAwaiter().GetResult();
             Layout(window);
 
-            Assert.Equal(7, runner.Requests.Count);
+            Assert.Equal(5, runner.Requests.Count);
             var grids = Descendants<DataGrid>(diskView).ToArray();
             Assert.Equal(4, grids[0].Items.Count);
             Assert.Single(grids[1].Items);
@@ -99,7 +95,17 @@ public sealed class DiskUsageWindowTests
                 button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, button));
                 Assert.Equal(tab, Assert.IsType<TabItem>(tabs.SelectedItem).Header);
             }
+            Assert.Equal(5, runner.Requests.Count);
+
+            tabs.SelectedItem = diskTab;
+            Layout(window);
+            invoke.Invoke();
+            Layout(window);
             Assert.Equal(7, runner.Requests.Count);
+            Assert.Null(vm.DiskUsageViewModel.Snapshot);
+            Assert.Empty(grids[0].Items);
+            Assert.Empty(grids[1].Items);
+            Assert.Contains(Descendants<TextBlock>(diskView), text => text.Text.Contains("locality is unverified"));
         }
         finally
         {
@@ -129,7 +135,7 @@ public sealed class DiskUsageWindowTests
     private sealed class SyntheticRunner : IProcessRunner
     {
         public List<ProcessRequest> Requests { get; } = [];
-        public TaskCompletionSource<ProcessResult> Summary { get; } = new();
+        public TaskCompletionSource<ProcessResult> Probe { get; } = new();
 
         public Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
         {
@@ -139,16 +145,28 @@ public sealed class DiskUsageWindowTests
                 1 => Success("Synthetic WSL\n"),
                 2 => Success("\"28.5.2\""),
                 3 => Success("""{"ID":"ctr","Names":"web","State":"running"}"""),
-                4 => Success("\"unix:///var/run/docker.sock\""),
-                5 => Success("\"Synthetic Linux\""),
-                6 => Summary.Task,
-                7 => Success("""
-                    {"Images":[{"Id":"img","Name":"web","Tag":"latest","Size":"1MB","Usage":"1"}],
-                     "Containers":[],"Local Volumes":[],"Build Cache":[]}
-                    """),
+                4 or 6 => Success("\"unix:///var/run/docker.sock\""),
+                5 => Probe.Task,
+                7 => Success("""{"Status":"unverified"}"""),
                 _ => throw new InvalidOperationException("Unexpected process request.")
             };
         }
+
+        public static ProcessResult VerifiedMeasurement() => new(0, JsonSerializer.Serialize(new
+        {
+            Status = "verified",
+            Info = new ProcessResult(0, "\"Synthetic Linux\"", ""),
+            Summary = new ProcessResult(0, """
+                {"Type":"Images","TotalCount":"1","Size":"1MB","Reclaimable":"0B"}
+                {"Type":"Containers","TotalCount":"0","Size":"0B","Reclaimable":"0B"}
+                {"Type":"Local Volumes","TotalCount":"0","Size":"0B","Reclaimable":"0B"}
+                {"Type":"Build Cache","TotalCount":"0","Size":"0B","Reclaimable":"0B"}
+                """, ""),
+            Details = new ProcessResult(0, """
+                {"Images":[{"Id":"img","Name":"web","Tag":"latest","Size":"1MB","SharedSize":"0B","Usage":"1"}],
+                 "Containers":[],"Local Volumes":[],"Build Cache":[]}
+                """, "")
+        }), "");
 
         private static Task<ProcessResult> Success(string output) => Task.FromResult(new ProcessResult(0, output, ""));
     }

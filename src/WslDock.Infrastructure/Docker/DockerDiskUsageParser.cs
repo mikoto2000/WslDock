@@ -28,7 +28,8 @@ internal static partial class DockerDiskUsageParser
         foreach (var category in Categories)
         {
             var summary = summaries?.GetValueOrDefault(category);
-            var rows = details?.GetValueOrDefault(category);
+            var detail = details?.GetValueOrDefault(category);
+            var rows = detail?.Items;
             if (rows is not null) items.AddRange(rows);
 
             var count = ParseCount(summary?.TotalCount);
@@ -41,7 +42,8 @@ internal static partial class DockerDiskUsageParser
                 missingSizes = true;
             }
 
-            var uncertainReclaimable = missingSizes || rows?.Any(row => row.State == UnknownState && row.Size.Bytes != 0) == true;
+            var uncertainReclaimable = missingSizes || detail?.UsedImageSharedSizeUnknown == true ||
+                rows?.Any(row => row.State == UnknownState && row.Size.Bytes != 0) == true;
             if (missingSizes) size = Incomplete(size);
             if (uncertainReclaimable) reclaimable = Incomplete(reclaimable);
             incompleteSizes |= count is null || size.Bytes is null || reclaimable.Bytes is null || uncertainReclaimable;
@@ -89,14 +91,17 @@ internal static partial class DockerDiskUsageParser
         return summaries;
     }
 
-    private static Dictionary<string, IReadOnlyList<DockerDiskUsageItem>> ParseDetails(string output)
+    private static Dictionary<string, DetailGroup> ParseDetails(string output)
     {
         var result = JsonSerializer.Deserialize<Dictionary<string, DetailRow[]>>(output) ?? throw new JsonException();
-        var details = new Dictionary<string, IReadOnlyList<DockerDiskUsageItem>>();
+        var details = new Dictionary<string, DetailGroup>();
         foreach (var category in Categories)
         {
             if (!result.TryGetValue(category, out var rows) || rows is null) throw new JsonException();
-            details.Add(category, rows.Select(row => ParseItem(category, row)).DistinctBy(row => row.Id).ToArray());
+            var items = rows.Select(row => ParseItem(category, row)).DistinctBy(row => row.Id).ToArray();
+            var usedImageSharedSizeUnknown = category == "Images" && rows.Any(row =>
+                ParseCount(row.Usage) is > 0 && ParseSize(row.SharedSize).Bytes is null);
+            details.Add(category, new(items, usedImageSharedSizeUnknown));
         }
         return details;
     }
@@ -175,5 +180,6 @@ internal static partial class DockerDiskUsageParser
     private static partial Regex SizePattern();
 
     private sealed record SummaryRow(string? Type, string? TotalCount, string? Size, string? Reclaimable);
-    private sealed record DetailRow(string? Id, string? Name, string? Tag, string? Size, string? Usage);
+    private sealed record DetailRow(string? Id, string? Name, string? Tag, string? Size, string? Usage, string? SharedSize);
+    private sealed record DetailGroup(IReadOnlyList<DockerDiskUsageItem> Items, bool UsedImageSharedSizeUnknown);
 }
